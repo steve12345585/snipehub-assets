@@ -46,7 +46,9 @@ GitHub's raw file service:
 
 The cryptographic signature, not the GitHub host, is the trust root. These URLs are nevertheless
 temporary product infrastructure and should move to a Snipe-controlled static host before a final
-release.
+release. While this repository remains private, the raw URLs are not anonymously reachable;
+development builds must use SnipeHub's `SNIPE_HUB_CATALOG_DIR` override or wait until the
+repository or an equivalent published artifact is publicly readable.
 
 ## Updating the catalog and icons
 
