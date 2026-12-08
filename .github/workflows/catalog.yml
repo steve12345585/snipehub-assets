@@ -1,0 +1,56 @@
+name: Validate and sign launcher catalog
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  catalog:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Validate catalog and notices
+        run: python3 tools/validate_catalog.py
+
+      - name: Check signing configuration
+        id: signing
+        env:
+          SIGNING_KEY: ${{ secrets.LAUNCHER_CATALOG_SIGNING_KEY }}
+        run: |
+          if [ -n "${SIGNING_KEY:-}" ] && [ -f keys/launcher-catalog-public.pem ]; then
+            echo present=true >> "$GITHUB_OUTPUT"
+          else
+            echo present=false >> "$GITHUB_OUTPUT"
+            echo "Signing key secret or committed public key is not configured; validation only." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Sign catalog and notices
+        if: steps.signing.outputs.present == 'true'
+        env:
+          LAUNCHER_CATALOG_SIGNING_KEY: ${{ secrets.LAUNCHER_CATALOG_SIGNING_KEY }}
+        run: node tools/sign_catalog.mjs catalog.toml launcher-announcements.toml
+
+      - name: Verify signatures against committed public key
+        if: steps.signing.outputs.present == 'true'
+        run: node tools/verify_catalog_signature.mjs keys/launcher-catalog-public.pem catalog.toml launcher-announcements.toml
+
+      - name: Commit refreshed signatures
+        if: steps.signing.outputs.present == 'true'
+        run: |
+          set -euo pipefail
+          git config user.name "Snipe Group Limited"
+          git config user.email "software@snipesearch.co.uk"
+          git add catalog.toml.sig launcher-announcements.toml.sig
+          if git diff --cached --quiet; then
+            echo "Signatures are already current."
+            exit 0
+          fi
+          git commit -m "Catalog: refresh signed launcher files"
+          git push origin HEAD:main
