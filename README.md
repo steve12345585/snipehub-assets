@@ -23,8 +23,10 @@ key pinned into SnipeHub. The private key must never be committed here.
 - Public key: `keys/launcher-catalog-public.pem`
 - Signing secret expected by CI: `LAUNCHER_CATALOG_SIGNING_KEY`
 - Secret format: base64-encoded PKCS#8 PEM Ed25519 private key
-- Catalog signature: `catalog.toml.sig`
-- Notices signature: `launcher-announcements.toml.sig`
+- Signed catalog: `published/launcher-catalog.toml`
+- Catalog signature: `published/launcher-catalog.toml.sig`
+- Signed notices: `published/launcher-announcements.toml`
+- Notices signature: `published/launcher-announcements.toml.sig`
 
 `launcher-announcements.toml` is intentionally empty until SnipeHub has a notice worth showing.
 An empty notices file is valid and shows nothing.
@@ -34,10 +36,10 @@ An empty notices file is valid and shows nothing.
 Until a Snipe-controlled static host is ready, the public runtime URLs use this repository through
 GitHub's raw file service:
 
-- catalog: `https://raw.githubusercontent.com/steve12345585/snipehub-assets/main/catalog.toml`
-- catalog signature: `https://raw.githubusercontent.com/steve12345585/snipehub-assets/main/catalog.toml.sig`
-- notices: `https://raw.githubusercontent.com/steve12345585/snipehub-assets/main/launcher-announcements.toml`
-- notices signature: `https://raw.githubusercontent.com/steve12345585/snipehub-assets/main/launcher-announcements.toml.sig`
+- catalog: `https://raw.githubusercontent.com/steve12345585/snipehub-assets/main/published/launcher-catalog.toml`
+- catalog signature: `https://raw.githubusercontent.com/steve12345585/snipehub-assets/main/published/launcher-catalog.toml.sig`
+- notices: `https://raw.githubusercontent.com/steve12345585/snipehub-assets/main/published/launcher-announcements.toml`
+- notices signature: `https://raw.githubusercontent.com/steve12345585/snipehub-assets/main/published/launcher-announcements.toml.sig`
 - application icons: `https://raw.githubusercontent.com/steve12345585/snipehub-assets/main/app-icons/`
 - Developer Build icons: `https://raw.githubusercontent.com/steve12345585/snipehub-assets/main/nightly-icons/`
 - screenshots: `https://raw.githubusercontent.com/steve12345585/snipehub-assets/<tag>/<app>/<key>.jpg`
@@ -60,7 +62,8 @@ release.
 - Run `python3 tools/validate_catalog.py` before committing.
 
 The GitHub Actions workflow validates the catalog and, once the signing secret and public key are
-configured, refreshes both signatures. It does not use or contact ArtCraft Services.
+configured, copies the publishable files into `published/`, refreshes both signatures, verifies them
+against the committed public key, and commits the result. It does not use or contact ArtCraft Services.
 
 ## Changing a picture
 

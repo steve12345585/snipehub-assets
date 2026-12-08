@@ -1,5 +1,7 @@
 catalog.toml text eol=lf
 launcher-announcements.toml text eol=lf
 *.sig text eol=lf
+published/*.toml text eol=lf
+published/*.sig text eol=lf
 tools/* text eol=lf
 .github/workflows/* text eol=lf

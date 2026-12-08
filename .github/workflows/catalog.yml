@@ -31,25 +31,33 @@ jobs:
             echo "Signing key secret or committed public key is not configured; validation only." >> "$GITHUB_STEP_SUMMARY"
           fi
 
+      - name: Build publishable catalog files
+        if: steps.signing.outputs.present == 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p published
+          cp catalog.toml published/launcher-catalog.toml
+          cp launcher-announcements.toml published/launcher-announcements.toml
+
       - name: Sign catalog and notices
         if: steps.signing.outputs.present == 'true'
         env:
           LAUNCHER_CATALOG_SIGNING_KEY: ${{ secrets.LAUNCHER_CATALOG_SIGNING_KEY }}
-        run: node tools/sign_catalog.mjs catalog.toml launcher-announcements.toml
+        run: node tools/sign_catalog.mjs published/launcher-catalog.toml published/launcher-announcements.toml
 
       - name: Verify signatures against committed public key
         if: steps.signing.outputs.present == 'true'
-        run: node tools/verify_catalog_signature.mjs keys/launcher-catalog-public.pem catalog.toml launcher-announcements.toml
+        run: node tools/verify_catalog_signature.mjs keys/launcher-catalog-public.pem published/launcher-catalog.toml published/launcher-announcements.toml
 
-      - name: Commit refreshed signatures
+      - name: Commit refreshed signed catalog files
         if: steps.signing.outputs.present == 'true'
         run: |
           set -euo pipefail
           git config user.name "Snipe Group Limited"
           git config user.email "software@snipesearch.co.uk"
-          git add catalog.toml.sig launcher-announcements.toml.sig
+          git add published/launcher-catalog.toml published/launcher-catalog.toml.sig published/launcher-announcements.toml published/launcher-announcements.toml.sig
           if git diff --cached --quiet; then
-            echo "Signatures are already current."
+            echo "Signed catalog files are already current."
             exit 0
           fi
           git commit -m "Catalog: refresh signed launcher files"
