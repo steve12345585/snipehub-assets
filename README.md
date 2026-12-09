@@ -46,26 +46,46 @@ GitHub's raw file service:
 
 The cryptographic signature, not the GitHub host, is the trust root. These URLs are nevertheless
 temporary product infrastructure and should move to a Snipe-controlled static host before a final
-release. While this repository remains private, the raw URLs are not anonymously reachable;
-development builds must use SnipeHub's `SNIPE_HUB_CATALOG_DIR` override or wait until the
-repository or an equivalent published artifact is publicly readable.
+release. The repository currently has to remain publicly readable because SnipeHub consumes these
+raw URLs directly.
 
 ## Updating the catalog and icons
 
-- Edit `catalog.toml` for catalog entries, metadata and descriptions. Release-channel metadata is
-  intentionally not maintained here yet; SnipeHub currently falls back to the approved GitHub
-  release source for release discovery.
+- Edit `catalog.toml` for catalog entries, metadata and descriptions. Do not edit generated
+  release metadata in `published/launcher-catalog.toml`; it is reconciled from each repository's
+  GitHub releases by `tools/enrich_release_metadata.py`.
 - Store PNGs in `app-icons/<app-id>-<sha256>.png`, with the full lowercase SHA-256 digest of the
   file bytes. The catalog's `icon_url` must point to the matching raw repository URL and
   `icon_sha256` must contain that digest.
 - Developer Build icons follow the same rule in `nightly-icons/`.
 - Add attribution and any required licences in `app-icons/`. Leave previously published
   content-addressed icons available for cached catalogs.
-- Run `python3 tools/validate_catalog.py` before committing.
+- Run `python3 tools/test_enrich_release_metadata.py`, `python3 tools/test_validate_catalog.py` and `python3 tools/validate_catalog.py` before committing.
 
-The GitHub Actions workflow validates the catalog and, once the signing secret and public key are
-configured, copies the publishable files into `published/`, refreshes both signatures, verifies them
-against the committed public key, and commits the result. It does not use or contact ArtCraft Services.
+The GitHub Actions workflow validates the base catalog, reconciles release metadata from GitHub,
+validates the enriched catalog, and then signs the publishable files. It verifies both signatures
+against the committed public key and commits the result. The workflow also runs every six hours so
+release metadata is reconciled even when the curated metadata does not change. Commits containing
+only refreshed signed output do not start another signing cycle. It does not use or contact
+ArtCraft Services.
+
+Release metadata is accepted only when the selected release has a `SHA256SUMS.txt` inventory. The
+reconciler embeds the checksum for every listed asset, plus the checksum of `SHA256SUMS.txt`
+itself. Stable, prerelease and Developer Build channels are selected by semantic-version ordering,
+not by publication order. If a stable or Developer Build release cannot be verified, that
+application's release table is omitted rather than publishing unverifiable metadata. Missing entries
+fall back to SnipeHub's ordinary GitHub release discovery instead of declaring a false negative.
+
+Repeated reconciliation is deterministic apart from release changes and freshness timestamps. If the
+release inventory is unchanged, existing timestamps are reused for up to twenty hours so verification
+does not create meaningless repository churn. After that the timestamps are refreshed so launchers can
+continue treating the signed catalog as fresh.
+
+`SNIPEHUB_RELEASE_READ_TOKEN` is an optional repository secret for reading a private
+`steve12345585/snipehub` repository during development. Without it, the workflow uses the ordinary
+GitHub Actions token, which is enough for public application repositories but cannot enumerate a
+private SnipeHub repository. Until SnipeHub is public or that secret exists, launcher release
+metadata is omitted with a warning and application release metadata is still signed.
 
 ## Changing a picture
 

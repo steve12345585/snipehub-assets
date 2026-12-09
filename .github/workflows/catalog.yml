@@ -1,25 +1,69 @@
-name: Validate and sign launcher catalog
+name: Validate, reconcile and sign launcher catalog
 
 on:
   push:
     branches: [main]
+  schedule:
+    - cron: "17 */6 * * *"
   workflow_dispatch:
 
 permissions:
   contents: write
 
+concurrency:
+  group: launcher-catalog-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   catalog:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Validate catalog and notices
+      - name: Detect signed-output push
+        id: loop
+        run: |
+          subject="$(git log -1 --format=%s)"
+          if [ "${{ github.event_name }}" = "push" ] && [ "$subject" = "Catalog: refresh signed launcher files" ]; then
+            echo skip=true >> "$GITHUB_OUTPUT"
+            echo "This push only refreshed signed catalog output; not starting another signing cycle." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo skip=false >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Run catalog tool tests
+        if: steps.loop.outputs.skip != 'true'
+        run: |
+          python3 tools/test_enrich_release_metadata.py
+          python3 tools/test_validate_catalog.py
+
+      - name: Validate base catalog and notices
+        if: steps.loop.outputs.skip != 'true'
         run: python3 tools/validate_catalog.py
 
+      - name: Reconcile verified release metadata
+        if: steps.loop.outputs.skip != 'true'
+        env:
+          ACTIONS_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SNIPEHUB_RELEASE_READ_TOKEN: ${{ secrets.SNIPEHUB_RELEASE_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p published
+          if [ -n "${SNIPEHUB_RELEASE_READ_TOKEN:-}" ]; then
+            export GH_TOKEN="$SNIPEHUB_RELEASE_READ_TOKEN"
+          else
+            export GH_TOKEN="$ACTIONS_GITHUB_TOKEN"
+          fi
+          python3 tools/enrich_release_metadata.py catalog.toml published/launcher-catalog.toml
+
+      - name: Validate enriched catalog
+        if: steps.loop.outputs.skip != 'true'
+        run: python3 tools/validate_catalog.py published/launcher-catalog.toml
+
       - name: Check signing configuration
+        if: steps.loop.outputs.skip != 'true'
         id: signing
         env:
           SIGNING_KEY: ${{ secrets.LAUNCHER_CATALOG_SIGNING_KEY }}
@@ -31,26 +75,22 @@ jobs:
             echo "Signing key secret or committed public key is not configured; validation only." >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - name: Build publishable catalog files
-        if: steps.signing.outputs.present == 'true'
-        run: |
-          set -euo pipefail
-          mkdir -p published
-          cp catalog.toml published/launcher-catalog.toml
-          cp launcher-announcements.toml published/launcher-announcements.toml
+      - name: Copy publishable notices
+        if: steps.loop.outputs.skip != 'true' && steps.signing.outputs.present == 'true'
+        run: cp launcher-announcements.toml published/launcher-announcements.toml
 
       - name: Sign catalog and notices
-        if: steps.signing.outputs.present == 'true'
+        if: steps.loop.outputs.skip != 'true' && steps.signing.outputs.present == 'true'
         env:
           LAUNCHER_CATALOG_SIGNING_KEY: ${{ secrets.LAUNCHER_CATALOG_SIGNING_KEY }}
         run: node tools/sign_catalog.mjs published/launcher-catalog.toml published/launcher-announcements.toml
 
       - name: Verify signatures against committed public key
-        if: steps.signing.outputs.present == 'true'
+        if: steps.loop.outputs.skip != 'true' && steps.signing.outputs.present == 'true'
         run: node tools/verify_catalog_signature.mjs keys/launcher-catalog-public.pem published/launcher-catalog.toml published/launcher-announcements.toml
 
       - name: Commit refreshed signed catalog files
-        if: steps.signing.outputs.present == 'true'
+        if: steps.loop.outputs.skip != 'true' && steps.signing.outputs.present == 'true'
         run: |
           set -euo pipefail
           git config user.name "Snipe Group Limited"

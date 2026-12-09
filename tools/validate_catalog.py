@@ -10,7 +10,7 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-CATALOG = ROOT / "catalog.toml"
+CATALOG = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else ROOT / "catalog.toml"
 NOTICES = ROOT / "launcher-announcements.toml"
 RAW_BASE = "https://raw.githubusercontent.com/steve12345585/snipehub-assets"
 ICON_BASE = f"{RAW_BASE}/main/app-icons"
@@ -19,10 +19,21 @@ SHOT_BASE = f"{RAW_BASE}/v1"
 MAX_CATALOG_BYTES = 1 << 20
 MAX_NOTICES_BYTES = 64 << 10
 MAX_APPS = 64
+MAX_RELEASE_ASSETS = 300
 HEX64 = re.compile(r"[0-9a-f]{64}\Z")
 IDENTIFIER = re.compile(r"[A-Za-z0-9_-]{1,80}\Z")
 NOTICE_ID = re.compile(r"[A-Za-z0-9_.-]{1,80}\Z")
 DATE_Z = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z")
+TAG_CHARS = re.compile(r"[A-Za-z0-9._+-]{1,64}\Z")
+FILE_CHARS = re.compile(r"[A-Za-z0-9._+-]{1,200}\Z")
+REPO_PART = re.compile(r"[A-Za-z0-9_.-]+\Z")
+SEMVER = re.compile(
+    r"^(?:artcraft-v|[vV])?"
+    r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
+    r"(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?"
+    r"(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$"
+)
+CHANNELS = {"stable", "prerelease", "nightly"}
 
 errors: list[str] = []
 
@@ -35,21 +46,155 @@ def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def display_path(path: Path) -> str:
+    try:
+        return str(path.relative_to(ROOT))
+    except ValueError:
+        return str(path)
+
+
 def read_exact(path: Path, limit: int) -> bytes:
     try:
         data = path.read_bytes()
     except OSError as exc:
-        error(f"{path.relative_to(ROOT)}: unreadable: {exc}")
+        error(f"{display_path(path)}: unreadable: {exc}")
         return b""
     if len(data) > limit:
-        error(f"{path.relative_to(ROOT)}: exceeds {limit} bytes")
+        error(f"{display_path(path)}: exceeds {limit} bytes")
     if b"\r" in data:
-        error(f"{path.relative_to(ROOT)}: contains CR bytes; catalog files must use LF endings")
+        error(f"{display_path(path)}: contains CR bytes; catalog files must use LF endings")
     return data
 
 
 def is_identifier(value: object) -> bool:
     return isinstance(value, str) and bool(IDENTIFIER.fullmatch(value))
+
+
+def valid_repo(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    parts = value.split("/")
+    return len(parts) == 2 and all(part not in {"", ".", ".."} and REPO_PART.fullmatch(part) for part in parts)
+
+
+def valid_tag(value: object) -> bool:
+    return isinstance(value, str) and not value.startswith(".") and bool(TAG_CHARS.fullmatch(value))
+
+
+def valid_file_name(value: object) -> bool:
+    if not isinstance(value, str) or value.startswith(".") or value.endswith(".") or not FILE_CHARS.fullmatch(value):
+        return False
+    stem = value.split(".", 1)[0].upper()
+    return stem not in {"CON", "PRN", "AUX", "NUL"} and not (
+        len(stem) == 4 and ((stem.startswith("COM") and stem[3].isdigit()) or (stem.startswith("LPT") and stem[3].isdigit()))
+    )
+
+
+def parse_semver_tag(tag: str) -> tuple[tuple[str, ...], tuple[str, ...], str] | None:
+    match = SEMVER.fullmatch(tag)
+    if not match:
+        return None
+    pre = tuple(filter(None, (match.group(4) or "").split(".")))
+    build = tuple(filter(None, (match.group(5) or "").split(".")))
+    if any(part.isdigit() and len(part) > 1 and part.startswith("0") for part in pre):
+        return None
+    version = f"{int(match.group(1))}.{int(match.group(2))}.{int(match.group(3))}"
+    if pre:
+        version += "-" + ".".join(pre)
+    if build:
+        version += "+" + ".".join(build)
+    return pre, build, version
+
+
+def validate_release_table(label: str, repo: object, channel: str, release: object) -> None:
+    if not isinstance(release, dict):
+        error(f"{label}: {channel} release is not a table")
+        return
+    if not valid_repo(repo):
+        error(f"{label}: invalid repository for release metadata")
+        return
+    tag = release.get("tag")
+    if not valid_tag(tag):
+        error(f"{label}: {channel} release has an invalid tag")
+        return
+    parsed = parse_semver_tag(tag)
+    if parsed is None:
+        error(f"{label}: {channel} release tag is not valid semantic versioning")
+        return
+    pre, _build, version = parsed
+    if channel == "stable" and pre:
+        error(f"{label}: stable release tag has a prerelease suffix")
+    if channel == "prerelease" and (not pre or any(part.lower() == "nightly" for part in pre)):
+        error(f"{label}: prerelease release tag must be a non-Nightly prerelease")
+    if channel == "nightly":
+        raw = tag[1:] if tag.startswith("v") else tag
+        if raw != version or not pre or pre[0] != "nightly":
+            error(f"{label}: nightly release tag is not canonical")
+    if release.get("version") is not None and release.get("version") != version:
+        error(f"{label}: {channel} version field does not match the tag")
+    for key in ("published_at", "reconciled_at"):
+        value = release.get(key)
+        if value is not None and not (isinstance(value, str) and DATE_Z.fullmatch(value)):
+            error(f"{label}: {channel} {key} must be UTC RFC3339 seconds ending in Z")
+    html_url = release.get("html_url")
+    expected_html = f"https://github.com/{repo}/releases/tag/{tag}"
+    if html_url != expected_html:
+        error(f"{label}: {channel} html_url must be {expected_html}")
+    if release.get("prerelease") is not (channel != "stable"):
+        error(f"{label}: {channel} prerelease flag does not match its channel")
+    assets = release.get("assets")
+    if not isinstance(assets, list) or not assets or len(assets) > MAX_RELEASE_ASSETS:
+        error(f"{label}: {channel} assets must be a non-empty list of at most {MAX_RELEASE_ASSETS} entries")
+        return
+    seen: set[str] = set()
+    for asset in assets:
+        if not isinstance(asset, dict):
+            error(f"{label}: {channel} asset row is not a table")
+            continue
+        name = asset.get("name")
+        if not valid_file_name(name):
+            error(f"{label}: {channel} asset has an invalid filename")
+            continue
+        if name in seen:
+            error(f"{label}: {channel} duplicate asset {name}")
+        seen.add(name)
+        expected_url = f"https://github.com/{repo}/releases/download/{tag}/{name}"
+        if asset.get("download_url") != expected_url:
+            error(f"{label}: {channel} asset {name} download_url must be {expected_url}")
+        digest = asset.get("sha256")
+        if digest is not None and not (isinstance(digest, str) and HEX64.fullmatch(digest)):
+            error(f"{label}: {channel} asset {name} sha256 is not lowercase SHA-256 hex")
+        size = asset.get("size_bytes")
+        if size is not None and not (isinstance(size, int) and size > 0):
+            error(f"{label}: {channel} asset {name} size_bytes must be a positive integer")
+
+
+def validate_release_channels(label: str, repo: object, releases: object) -> None:
+    if not isinstance(releases, dict):
+        error(f"{label}: releases is not a table")
+        return
+    unknown = set(releases) - CHANNELS
+    if unknown:
+        error(f"{label}: unknown release channels {sorted(unknown)}")
+    for channel in ("stable", "prerelease", "nightly"):
+        if channel in releases:
+            validate_release_table(label, repo, channel, releases[channel])
+
+
+def validate_generated_release_metadata(document: dict, apps: list) -> None:
+    generated_at = document.get("generated_at")
+    launcher = document.get("launcher")
+    has_release_metadata = launcher is not None or any(isinstance(app, dict) and "releases" in app for app in apps)
+    if has_release_metadata and not (isinstance(generated_at, str) and DATE_Z.fullmatch(generated_at)):
+        error("catalog.toml: generated_at must be UTC RFC3339 seconds ending in Z when release metadata is present")
+    if launcher is not None:
+        if not isinstance(launcher, dict):
+            error("launcher: entry is not a table")
+        elif "releases" in launcher:
+            validate_release_channels("launcher", launcher.get("repo"), launcher.get("releases"))
+    for app in apps:
+        if isinstance(app, dict) and "releases" in app:
+            validate_release_channels(str(app.get("id", "app")), app.get("repo"), app.get("releases"))
 
 
 def validate_png_reference(app_id: str, url: object, digest: object, directory: str, url_base: str, label: str) -> None:
@@ -153,6 +298,8 @@ def validate_catalog() -> None:
             elif not path.read_bytes().startswith(b"\xff\xd8\xff"):
                 error(f"{app_id}: screenshot {path.relative_to(ROOT)} is not a JPEG")
 
+    validate_generated_release_metadata(document, apps)
+
 
 def validate_notices() -> None:
     data = read_exact(NOTICES, MAX_NOTICES_BYTES)
@@ -191,11 +338,16 @@ def validate_notices() -> None:
                     error(f"launcher-announcements.toml: notice {row_id} {key} must be UTC RFC3339 seconds ending in Z")
 
 
-validate_catalog()
-validate_notices()
+def main() -> int:
+    validate_catalog()
+    validate_notices()
+    if errors:
+        for message in errors:
+            print(f"error: {message}", file=sys.stderr)
+        return 1
+    print("catalog and notices validated")
+    return 0
 
-if errors:
-    for message in errors:
-        print(f"error: {message}", file=sys.stderr)
-    sys.exit(1)
-print("catalog and notices validated")
+
+if __name__ == "__main__":
+    raise SystemExit(main())

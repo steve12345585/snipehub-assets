@@ -5,3 +5,6 @@ published/*.toml text eol=lf
 published/*.sig text eol=lf
 tools/* text eol=lf
 .github/workflows/* text eol=lf
+*.md text eol=lf
+.gitattributes text eol=lf
+.gitignore text eol=lf
